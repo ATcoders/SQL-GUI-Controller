@@ -1,594 +1,689 @@
-from tkinter import *
+"""SQL GUI Controller • Python 3.10+ • pip install "PyMySQL[rsa]>=1.1.2" """
+import csv
 import tkinter as tk
-from tkinter import messagebox
-from tkinter.ttk import Treeview, Style
-from PIL import ImageTk, Image
-import mysql.connector
-import os
+from tkinter import ttk, messagebox, simpledialog, filedialog
+from pathlib import Path
+import pymysql
 
-# Global variables for connection
-conn = None
-cursor = None
+NAVY, INK, MUTED = "#13233b", "#192e48", "#556b84"
+BG, BLUE, RED = "#f1f5fa", "#255cdf", "#bd374b"
+PAGE = 100
 
-# simplified identifier check (no regex)
-def is_valid_identifier(name: str) -> bool:
-    if not name:
-        return False
-    if name[0].isdigit():
-        return False
-    # Check for invalid characters 
-    for ch in name:
-        if not (ch.isalnum() or ch == "_"):
-            return False
-    return True
 
-# -------------------- Utility Functions --------------------
+def quote(name):
+    return "`" + name.replace("`", "``") + "`"
 
-def try_load_image(path, size=None):
-    try:
-        if not os.path.exists(path):
-            return None
-        
-        img = Image.open(path)
-        if size:
-            img = img.resize(size, Image.Resampling.LANCZOS)
-        return ImageTk.PhotoImage(img)
-    except Exception:
-        return None
 
-def get_selected_db(listbox):
-    """Utility to safely retrieve the selected item from a database listbox."""
-    sel = listbox.curselection()
-    if not sel:
-        return None
-    return listbox.get(sel[0])
+def bar(parent, color=BG, padding=0):
+    frame = tk.Frame(parent, bg=color)
+    frame.pack(fill="x", pady=padding)
+    return frame
 
-# -------------------- Connection / Main Window Logic --------------------
-def connect_and_open_main():
-    global conn, cursor
-    host = "localhost"
-    user = entry_username.get().strip()
-    password = entry_password.get().strip()
 
-    if not user:
-        messagebox.showerror("Error", "Enter a username.")
-        return
+def label(parent, text, size=10, color=INK, bold=False, **pack):
+    widget = tk.Label(parent, text=text, bg=parent["bg"], fg=color,
+                      font=("Segoe UI", size, "bold" if bold else "normal"))
+    widget.pack(anchor="w", **pack)
+    return widget
 
-    try:
-        conn = mysql.connector.connect(
-            host=host,
-            user=user,
-            password=password,
-            autocommit=False
-        )
-        cursor = conn.cursor()
-        
-        # Hide login window and open main window
-        login_window.withdraw() 
-        main_window()
-        
-    except mysql.connector.Error as err:
-        messagebox.showerror("Connection Error", f"MySQL Error: {err}")
-    except Exception as e:
-        messagebox.showerror("Error", f"An unexpected error occurred: {e}")
 
-def main_window():
-    win = Toplevel(login_window)
-    win.title("SQL-GUI Controller")
-    win.geometry("900x600")
-    win.resizable(False, False)
-    win.configure(bg="#0f172a")
+def button(parent, text, command, color="white", **pack):
+    dark = color != "white"
+    widget = tk.Button(parent, text=text, command=command, bg=color,
+                       fg="white" if dark else INK, relief="flat", bd=0,
+                       cursor="hand2", padx=12, pady=7, disabledforeground="#95a5b9",
+                       activebackground="#dbe8ff", activeforeground=INK)
+    pack.setdefault("side", "left")
+    widget.pack(**pack)
+    return widget
 
-    x = login_window.winfo_x()
-    y = login_window.winfo_y()
-    win.geometry(f"+{x-225}+{y-125}") 
 
-    L1 = Label(win, text="SQL-GUI Controller", font=("Arial", 32, "bold"), fg="White", bg="#0f172a")
-    L1.place(x=210, y=40)
+def entry(parent, initial="", **opts):
+    field = ttk.Entry(parent, **opts)
+    field.insert(0, initial)
+    field.pack(fill="x", pady=(3, 10))
+    return field
 
-    # --- Image Loading (Using user's original paths) ---
-    sql_img = try_load_image(r"D:\GUI for SQL\Mysql.jpg", (450, 400))
-    select_img = try_load_image(r"D:\GUI for SQL\select.png", (30, 30))
-    add_img = try_load_image(r"D:\GUI for SQL\add.png", (30, 30))
-    
-    if sql_img:
-        label = Label(win, image=sql_img, bg="#0f172a")
-        label.image = sql_img
-        label.place(x=220, y=100)
-    else:
-        Label(win, text="[MySQL Image Missing]", fg="white", bg="#0f172a").place(x=420, y=250)
 
-    # Database Selection Button
-    b1 = Button(win,image=select_img if select_img else None,text=" Select Existing Database",compound=LEFT,bg="#10b981", fg="white",activebackground="#059669", activeforeground="white",relief="flat", bd=0, padx=15, pady=8,font=("Roboto", 12, "bold"),command=lambda: choose_existing(win))
-    if select_img:
-        b1.image = select_img
-    b1.place(x=100, y=470)
+def scroll_area(parent):
+    box = tk.Frame(parent, bg="white")
+    box.pack(fill="both", expand=True)
+    canvas = tk.Canvas(box, bg="white", highlightthickness=0, height=300, width=540)
+    scroll = ttk.Scrollbar(box, command=canvas.yview)
+    scroll.pack(side="right", fill="y")
+    canvas.configure(yscrollcommand=scroll.set)
+    canvas.pack(fill="both", expand=True)
+    body = tk.Frame(canvas, bg="white")
+    canvas.create_window(0, 0, window=body, anchor="nw")
+    body.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+    return body
 
-    # Database Creation Button
-    b2 = Button(win,image=add_img if add_img else None,text=" Create New Database",compound=LEFT,bg="#3b82f6", fg="white",activebackground="#2563eb", activeforeground="white",relief="flat", bd=0, padx=15, pady=8,font=("Roboto", 12, "bold"),command=lambda: create_db(win))
-    if add_img:
-        b2.image = add_img
-    b2.place(x=500, y=470)
-    
-    # Handle closing the main window by showing the login window again
-    def on_main_close():
-        win.destroy()
-        login_window.deiconify() 
-        
-    win.protocol("WM_DELETE_WINDOW", on_main_close)
 
-# -------------------- Create DB Window (executes SQL) --------------------
-def create_db(parent):
-    if conn is None or cursor is None:
-        messagebox.showerror("Error", "Not connected. Connect first.")
-        return
+class Controller(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("SQL GUI Controller")
+        self.option_add("*Font", "{Segoe UI} 10")
+        self.option_add("*Button.highlightThickness", 0)
+        style = ttk.Style(self)
+        style.theme_use("clam")
+        style.configure("TEntry", padding=6)
+        style.configure("TCombobox", padding=5)
+        style.configure("Treeview", rowheight=32, borderwidth=0, foreground=INK)
+        style.configure("Treeview.Heading", background="#e4ecf7", foreground=INK,
+                        padding=7, relief="flat", font=("Segoe UI", 10, "bold"))
+        style.map("Treeview", background=[("selected", "#caddff")],
+                  foreground=[("selected", INK)])
+        self.conn = None
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.login()
 
-    new_db_win = Toplevel(parent)
-    new_db_win.title("Create Database")
-    new_db_win.geometry("380x260")
-    new_db_win.resizable(False, False)
-    new_db_win.configure(bg="#0f172a")
-    new_db_win.transient(parent)
+    def report_callback_exception(self, kind, error, trace):
+        messagebox.showerror("Operation failed", str(error), parent=self.grab_current() or self)
 
-    label2 = Label(new_db_win, text="Create New Database", font=("Arial", 15, "bold"), bg="#0f172a", fg="white")
-    label2.place(x=10, y=20)
+    def reset(self, color):
+        for child in self.winfo_children():
+            child.destroy()
+        self.configure(bg=color)
 
-    label3 = Label(new_db_win, text="Enter Name for your Database", font=("Arial", 10), bg="#0f172a", fg="white")
-    label3.place(x=20, y=60)
+    def close(self):
+        if self.conn and self.conn.open:
+            self.conn.close()
+        self.destroy()
 
-    db_name_entry = Entry(new_db_win, font=("Arial", 18), bg="#202e50", bd=0, fg="white", insertbackground="white")
-    db_name_entry.place(x=20, y=90, width=340)
+    def login(self):
+        if self.conn and self.conn.open:
+            self.conn.close()
+        self.conn = None
+        self.unbind("<Control-Return>")
+        self.unbind("<F5>")
+        self.reset(NAVY)
+        self.minsize(490, 580)
+        self.geometry("820x660")
+        card = tk.Frame(self, bg="white", padx=38, pady=30)
+        card.place(relx=.5, rely=.5, anchor="center")
+        label(card, "SQL   /   CONTROLLER", 10, BLUE, True)
+        label(card, "Connect to MySQL", 21, INK, True, pady=10)
+        self.fields = []
+        for title, default in [("Host", "localhost"), ("Port", "3306"),
+                               ("Username", "root"), ("Password", "")]:
+            label(card, title, color=MUTED)
+            field = entry(card, default, width=36, show="*" if title == "Password" else "")
+            field.bind("<Return>", lambda e: self.connect())
+            self.fields.append(field)
+        self.fields[-1].focus_set()
+        button(card, "Connect   →", self.connect, BLUE, side="top", fill="x", pady=8)
+        label(card, "Passwords are never saved to disk.", 9, MUTED)
 
-    def on_create_db():
-        name = db_name_entry.get().strip()
-        if not name:
-            messagebox.showerror("Error", "Database name cannot be empty.")
+    def connect(self):
+        host, port, user, password = [f.get() for f in self.fields]
+        self.conn = pymysql.connect(host=host.strip(), port=int(port), user=user.strip(),
+                                    password=password, autocommit=True, connect_timeout=6,
+                                    charset="utf8mb4", local_infile=False)
+        self.workspace(user + "@" + host)
+
+    def query(self, sql, params=None):
+        with self.conn.cursor() as cur:
+            cur.execute(sql, params)
+            names = [d[0] for d in cur.description or ()]
+            return names, cur.fetchall(), cur.rowcount
+
+    def workspace(self, account):
+        self.reset(BG)
+        self.minsize(1030, 660)
+        self.geometry("1190x750")
+        self.table = ""
+        self.offset = 0
+        self.history = []
+        side = tk.Frame(self, bg=NAVY, padx=16, pady=20, width=245)
+        side.pack(side="left", fill="y")
+        side.pack_propagate(False)
+        label(side, "SQL  /  Controller", 15, "white", True)
+        label(side, account, 9, "#abc2e1", pady=(5, 22))
+        button(side, "Disconnect", self.login, "#263d5a", side="bottom", fill="x")
+        label(side, "DATABASE", 9, "#abc2e1", True)
+        self.db = ttk.Combobox(side, state="readonly")
+        self.db.pack(fill="x", pady=8)
+        self.db.bind("<<ComboboxSelected>>", lambda e: self.tables())
+        button(side, "+  New database", self.new_database, "#263d5a", side="top", fill="x")
+        label(side, "TABLES & VIEWS", 9, "#abc2e1", True, pady=(26, 8))
+        button(side, "+  Create table", self.builder, BLUE, side="bottom", fill="x", pady=12)
+        self.objects = tk.Listbox(side, bg=NAVY, fg="white", selectbackground=BLUE, selectforeground="white",
+                                  bd=0, highlightthickness=0, activestyle="none",
+                                  exportselection=False, font=("Segoe UI", 12))
+        track = ttk.Scrollbar(side, command=self.objects.yview)
+        track.pack(side="right", fill="y")
+        self.objects.configure(yscrollcommand=track.set)
+        self.objects.pack(fill="both", expand=True)
+        self.objects.bind("<<ListboxSelect>>", self.select)
+        main = tk.Frame(self, bg=BG, padx=20, pady=16)
+        main.pack(fill="both", expand=True)
+        head = bar(main)
+        button(head, "Refresh  F5", self.refresh, side="right")
+        button(head, "Advanced SQL", self.advanced, BLUE, side="right", padx=8)
+        self.title_label = label(head, "Workspace", 18, INK, True, side="left")
+        tools = bar(main, padding=10)
+        for name, fn in [("Data", self.browse), ("Structure", self.structure),
+                         ("Indexes", self.indexes), ("+ Column", lambda: self.builder(True)),
+                         ("Rename", self.rename), ("Drop table", self.drop)]:
+            button(tools, name, fn, RED if name == "Drop table" else "white", padx=(0, 5))
+        editbar = bar(main)
+        label(editbar, "SQL EDITOR    /    Autocommit on", 9, MUTED, True, side="left")
+        button(editbar, "Run   Ctrl+Enter", self.run_sql, BLUE, side="right")
+        button(editbar, "Save", self.save, side="right", padx=5)
+        button(editbar, "Open", self.load, side="right")
+        self.recent = ttk.Combobox(editbar, width=15, state="readonly")
+        self.recent.set("History")
+        self.recent.pack(side="right", padx=6)
+        self.recent.bind("<<ComboboxSelected>>", lambda e: self.write(self.recent.get()))
+        editor_box = bar(main, "white", 8)
+        self.editor = tk.Text(editor_box, height=5, font=("Consolas", 11), bg="white", fg="#204c91",
+                              padx=12, pady=10, relief="flat", undo=True, wrap="word")
+        track = ttk.Scrollbar(editor_box, command=self.editor.yview)
+        track.pack(side="right", fill="y")
+        self.editor.configure(yscrollcommand=track.set)
+        self.editor.pack(fill="x")
+        self.write("SELECT VERSION() AS server_version;")
+        self.bind("<Control-Return>", lambda e: self.run_sql())
+        self.bind("<F5>", lambda e: self.refresh())
+        actions = bar(main, padding=5)
+        self.search = ttk.Entry(actions, width=18)
+        self.search.pack(side="left")
+        self.search.bind("<Return>", lambda e: self.browse())
+        button(actions, "Search table", self.browse, padx=4)
+        button(actions, "Export CSV", self.export, side="right")
+        self.actions = [button(actions, name, fn, color, padx=3) for name, fn, color in [
+            ("+ Row", self.form, BLUE), ("Edit", lambda: self.form(True), "white"),
+            ("Delete", self.delete_row, RED)]]
+        foot = bar(main)
+        foot.pack(side="bottom", pady=(10, 0))
+        self.next = button(foot, "Next →", lambda: self.browse(1), side="right")
+        self.prev = button(foot, "← Previous", lambda: self.browse(-1), side="right", padx=6)
+        self.status = label(foot, "", 10, MUTED, side="left")
+        grid = tk.Frame(main)
+        grid.pack(fill="both", expand=True)
+        self.tree = ttk.Treeview(grid, show="headings", selectmode="browse", height=4)
+        for axis, side, fill in [("x", "bottom", "x"), ("y", "right", "y")]:
+            scroll = ttk.Scrollbar(grid, orient="horizontal" if axis == "x" else "vertical",
+                                   command=getattr(self.tree, axis + "view"))
+            scroll.pack(side=side, fill=fill)
+            self.tree.configure(**{axis + "scrollcommand": scroll.set})
+        self.tree.pack(fill="both", expand=True)
+        self.tree.tag_configure("stripe", background="#f6f9fd")
+        self.tree.bind("<Double-1>", lambda e: self.form(True) if self.editable else None)
+        self.tree.bind("<Control-c>", self.copy)
+        self.refresh()
+
+    def refresh(self, database=None):
+        names = [r[0] for r in self.query("SHOW DATABASES")[1]]
+        self.db["values"] = names
+        current = database or self.db.get()
+        self.db.set(current if current in names else "")
+        self.tables(self.table if current == self.db.get() else "")
+
+    def tables(self, target=""):
+        self.table = ""
+        self.objects.delete(0, "end")
+        self.search.delete(0, "end")
+        self.title_label.configure(text=self.db.get() or "Workspace")
+        self.display([], [], "Choose a database and table, or run SQL.")
+        if self.db.get():
+            self.conn.select_db(self.db.get())
+            self.kinds = dict(self.query("SHOW FULL TABLES")[1])
+            for i, name in enumerate(self.kinds):
+                self.objects.insert("end", name)
+                if name == target:
+                    self.objects.selection_set(i)
+                    self.objects.see(i)
+            self.select()
+
+    def select(self, event=None):
+        selected = self.objects.curselection()
+        if selected:
+            self.table = self.objects.get(selected[0])
+            self.title_label.configure(text=self.table)
+            self.search.delete(0, "end")
+            self.display([], [], "Loading table…")
+            self.browse()
+
+    def ref(self):
+        if not self.table:
+            raise ValueError("Select a table first.")
+        return quote(self.db.get()) + "." + quote(self.table)
+
+    def display(self, names, rows, message, data=False, more=False):
+        self.names, self.rows = names, rows
+        self.tree.delete(*self.tree.get_children())
+        self.tree["columns"] = list(range(len(names)))
+        for i, name in enumerate(names):
+            self.tree.heading(i, text=name)
+            self.tree.column(i, width=max(145, min(350, 12 * len(name))))
+        for i, row in enumerate(rows):
+            values = ["NULL" if v is None else str(v)[:500] for v in row]
+            self.tree.insert("", "end", iid=str(i), values=values, tags=("stripe" if i % 2 else "",))
+        writable = data and self.kinds[self.table] == "BASE TABLE"
+        self.editable = writable
+        if writable and not self.keys:
+            message += "   •   No primary key — matching all columns"
+        for widget, enabled in zip(self.actions + [self.prev, self.next],
+                                   [writable, self.editable, self.editable, data and self.offset > 0, more]):
+            widget.configure(state="normal" if enabled else "disabled")
+        self.status.configure(text=message)
+
+    def browse(self, step=0):
+        ref = self.ref()
+        cols = self.query("SHOW COLUMNS FROM " + ref)[1]
+        keys = [c[0] for c in cols if c[3] == "PRI"]
+        term = self.search.get()
+        offset = max(0, self.offset + step * PAGE) if step and term == getattr(self, "term", "") else 0
+        sql = "SELECT * FROM " + ref
+        args = None
+        if term:
+            tests = ["INSTR(CAST(" + quote(c[0]).replace("%", "%%") + " AS CHAR), %s)" for c in cols]
+            sql = sql.replace("%", "%%") + " WHERE " + " OR ".join(tests)
+            args = [term] * len(cols)
+        if keys:
+            order = ", ".join(map(quote, keys))
+            sql += " ORDER BY " + (order.replace("%", "%%") if args else order)
+        names, rows, _ = self.query(sql + f" LIMIT {PAGE+1} OFFSET {offset}", args)
+        self.cols = [c for c in cols if c[0] in names]
+        self.keys = keys if all(k in names for k in keys) else []
+        self.offset, self.term = offset, term
+        self.display(names, rows[:PAGE], f"Page {offset//PAGE+1}    •    {min(PAGE,len(rows))} rows",
+                     True, len(rows) > PAGE)
+
+    def show(self, sql):
+        names, rows, count = self.query(sql)
+        self.display(names, rows[:1000], f"Showing {min(count,1000)} of {count} rows"
+                     if names else f"Statement complete    •    {count} affected")
+
+    def structure(self):
+        self.show("SHOW FULL COLUMNS FROM " + self.ref())
+
+    def indexes(self):
+        self.show("SHOW INDEX FROM " + self.ref())
+
+    def write(self, sql):
+        self.editor.delete("1.0", "end")
+        self.editor.insert("1.0", sql)
+
+    def run_sql(self):
+        sql = (self.editor.get("sel.first", "sel.last") if self.editor.tag_ranges("sel")
+               else self.editor.get("1.0", "end")).strip()
+        if not sql:
             return
-        if not is_valid_identifier(name):
-            messagebox.showerror("Error", "Invalid database name. Use letters, digits, underscore; cannot start with digit.")
-            return
-        try:
-            cursor.execute(f"CREATE DATABASE `{name}`") 
-            conn.commit()
-            messagebox.showinfo("Success", f"Database '{name}' created.")
-            new_db_win.destroy()
-        except mysql.connector.Error as err:
-            messagebox.showerror("SQL Error", f"{err}")
-        except Exception as e:
-            messagebox.showerror("Error", f"{e}")
+        if sql.split()[0].upper() not in ("SELECT", "SHOW", "DESCRIBE", "DESC", "EXPLAIN"):
+            if not messagebox.askyesno("Run SQL?", "Changes may be permanent. Run this statement?\n\n" + sql[:500]):
+                return
+        self.show(sql)
+        self.history = ([sql] + [s for s in self.history if s != sql])[:30]
+        self.recent["values"] = self.history
+        self.recent.set("History")
+        current = self.query("SELECT DATABASE()")[1][0][0] or ""
+        if current != self.db.get() or sql.split()[0].upper() in ("ALTER", "RENAME", "CREATE", "DROP", "TRUNCATE"):
+            result = self.names, self.rows, self.status["text"]
+            if current != self.db.get():
+                self.table = ""
+            self.db.set(current)
+            self.refresh(current)
+            self.display(*result)
 
-    create_btn = Button(new_db_win, text="Create", font=("Arial", 13, "bold"), bg="#27b66f", fg="White",padx=30, pady=6, relief="flat", bd=0, activebackground="#28d07b", activeforeground="white",command=on_create_db)
-    create_btn.place(x=20, y=150)
+    def save(self):
+        path = filedialog.asksaveasfilename(defaultextension=".sql")
+        if path:
+            Path(path).write_text(self.editor.get("1.0", "end-1c"), encoding="utf-8")
 
-    cancel_btn = Button(new_db_win, text="Cancel", font=("Arial", 10), bg="#0f172a", fg="grey", bd=0, relief="flat",activebackground="#0f172a", command=new_db_win.destroy)
-    cancel_btn.place(x=160, y=220)
+    def load(self):
+        path = filedialog.askopenfilename(filetypes=[("SQL", "*.sql"), ("All", "*")])
+        if path:
+            self.write(Path(path).read_text(encoding="utf-8-sig"))
 
-# -------------------- Choose Existing DB Window --------------------
-def choose_existing(parent):
-    if conn is None or cursor is None:
-        messagebox.showerror("Error", "Not connected. Connect first.")
-        return
+    def export(self):
+        if not self.names:
+            raise ValueError("Open a table or query result first.")
+        path = filedialog.asksaveasfilename(defaultextension=".csv")
+        if path:
+            with open(path, "w", newline="", encoding="utf-8-sig") as file:
+                writer = csv.writer(file)
+                writer.writerow(self.names)
+                writer.writerows(self.rows)
+            self.status.configure(text=f"Exported {len(self.rows)} displayed rows")
 
-    win = Toplevel(parent)
-    win.title("Choose Existing Database")
-    win.geometry("750x550")
-    win.resizable(False, False)
-    win.configure(bg="#0f172a")
-    win.transient(parent)
+    def selected(self):
+        selection = self.tree.selection()
+        if not selection:
+            raise ValueError("Select a row first.")
+        return self.rows[int(selection[0])]
 
-    style = Style(win)
-    style.theme_use("default")
-    style.configure("Treeview.Heading", font=('Arial', 10, 'bold'), background="#334155", foreground="white")
-    style.configure("Treeview", background="#1e293b", foreground="white", fieldbackground="#1e293b", rowheight=25)
-    style.map("Treeview", background=[('selected', '#3b82f6')])
+    def copy(self, event=None):
+        self.clipboard_clear()
+        self.clipboard_append("\t".join(map(str, self.selected())))
 
-    title_label = Label(win, text="Select Database & Table", font=("Arial", 20, "bold"), bg="#0f172a", fg="white")
-    title_label.pack(pady=20)
+    def new_database(self):
+        name = simpledialog.askstring("New database", "Database name:", parent=self)
+        if name and name.strip():
+            self.query("CREATE DATABASE " + quote(name.strip()))
+            self.table = ""
+            self.refresh(name.strip())
 
-    main_container = Frame(win, bg="#0f172a")
-    main_container.pack(pady=10, padx=20, fill=BOTH, expand=True)
+    def rename(self):
+        ref = self.ref()
+        name = simpledialog.askstring("Rename table", "New name:", parent=self)
+        if name and name.strip():
+            self.query("RENAME TABLE " + ref + " TO " + quote(self.db.get()) + "." + quote(name.strip()))
+            self.tables(name.strip())
 
-    # Database column setup
-    db_frame = Frame(main_container, bg="#1e293b", relief="flat", bd=0)
-    db_frame.pack(side=LEFT, fill=BOTH, expand=True, padx=(0, 10))
-    db_header = Label(db_frame, text="📁 Select Database", font=("Arial", 13, "bold"), bg="#334155", fg="white", pady=10)
-    db_header.pack(fill=X)
-    db_scroll_frame = Frame(db_frame, bg="#1e293b")
-    db_scroll_frame.pack(fill=BOTH, expand=True, padx=5, pady=5)
-    db_scrollbar = Scrollbar(db_scroll_frame, bg="#334155", troughcolor="#1e293b")
-    db_scrollbar.pack(side=RIGHT, fill=Y)
-    db_listbox = Listbox(db_scroll_frame, bg="#1e293b", fg="white", font=("Arial", 11),selectmode=SINGLE, exportselection=False,selectbackground="#3b82f6", selectforeground="white", bd=0, highlightthickness=0,yscrollcommand=db_scrollbar.set, relief="flat")
-    db_listbox.pack(side=LEFT, fill=BOTH, expand=True)
-    db_scrollbar.config(command=db_listbox.yview)
+    def drop(self):
+        ref = self.ref()
+        kind = "VIEW" if self.kinds[self.table] == "VIEW" else "TABLE"
+        if simpledialog.askstring("Permanent deletion", f"Type {self.table} to drop {ref}:", parent=self) == self.table:
+            self.query("DROP " + kind + " " + ref)
+            self.tables()
 
-    # Table column setup
-    table_frame = Frame(main_container, bg="#1e293b", relief="flat", bd=0)
-    table_frame.pack(side=LEFT, fill=BOTH, expand=True)
-    table_header = Label(table_frame, text="📋 Select Table", font=("Arial", 13, "bold"), bg="#334155", fg="white", pady=10)
-    table_header.pack(fill=X)
-    table_scroll_frame = Frame(table_frame, bg="#1e293b")
-    table_scroll_frame.pack(fill=BOTH, expand=True, padx=5, pady=5)
-    table_scrollbar = Scrollbar(table_scroll_frame, bg="#334155", troughcolor="#1e293b")
-    table_scrollbar.pack(side=RIGHT, fill=Y)
-    table_listbox = Listbox(table_scroll_frame, bg="#1e293b", fg="white", font=("Arial", 11),selectmode=SINGLE, exportselection=False,selectbackground="#10b981", selectforeground="white", bd=0, highlightthickness=0,yscrollcommand=table_scrollbar.set, relief="flat")
-    table_listbox.pack(side=LEFT, fill=BOTH, expand=True)
-    table_scrollbar.config(command=table_listbox.yview)
+    def dialog(self, title):
+        win = tk.Toplevel(self, bg="white", padx=20, pady=16)
+        win.title(title)
+        win.transient(self)
+        win.grab_set()
+        win.bind("<Escape>", lambda e: win.destroy())
+        label(win, title, 16, INK, True, pady=(0, 12))
+        return win
 
-    # populate DB listbox from server
-    try:
-        cursor.execute("SHOW DATABASES")
-        dbs = [d[0] for d in cursor.fetchall()]
-    except Exception as e:
-        messagebox.showerror("Error", f"Failed to fetch databases: {e}")
-        dbs = []
+    def advanced(self):
+        ref = self.ref()
+        db = quote(self.db.get()) + "."
+        columns = [r[0] for r in self.query("SHOW COLUMNS FROM " + ref)[1]]
+        win = self.dialog("Advanced SQL")
+        label(win, "Source   /   " + ref, color=MUTED)
+        tabs = ttk.Notebook(win)
+        tabs.pack(fill="both", expand=True, pady=12)
+        builders = []
 
-    for d in dbs:
-        db_listbox.insert(END, d)
+        def page(title, build):
+            frame = tk.Frame(tabs, bg="white", padx=16, pady=12)
+            tabs.add(frame, text="  " + title + "  ")
+            builders.append(build)
+            return frame
 
-    # FIXED: Store selected database more reliably
-    class DatabaseContext:
-        def __init__(self):
-            self.selected_db = None
-            self.tables = []
-    
-    db_context = DatabaseContext()
+        def choice(parent, title, options):
+            line = bar(parent, "white", 4)
+            label(line, title, side="left")
+            box = ttk.Combobox(line, values=list(options), width=31, state="readonly")
+            box.pack(side="right", padx=(28, 0))
+            box.current(0)
+            return box
 
-    # When DB selected -> populate tables
-    def on_db_select(event=None):
-        sel = db_listbox.curselection()
-        if not sel:
-            return
-        
-        selected_db_name = db_listbox.get(sel[0])
-        db_context.selected_db = selected_db_name
-        
-        # Clear table listbox
-        table_listbox.delete(0, END)
-        db_context.tables = []
-        
-        try:
-            cursor.execute(f"USE `{selected_db_name}`") 
-            cursor.execute("SHOW TABLES")
-            db_context.tables = [t[0] for t in cursor.fetchall()]
-            
-        except Exception as e:
-            messagebox.showerror("Error", f"Failed to load tables for '{selected_db_name}': {e}")
-        finally:
-            if db_context.tables:
-                for t in db_context.tables:
-                    table_listbox.insert(END, t)
+        def named(field):
+            name = field.get().strip()
+            if not name or len(name) > 64:
+                raise ValueError("Enter a name of 1 to 64 characters.")
+            return quote(name)
+
+        def join_sql():
+            left, right = "a." + quote(first.get()), "b." + quote(second.get())
+            source = f"{ref} AS a"
+            target = db + quote(other.get()) + " AS b"
+            on = f" ON {left} = {right}"
+            kind = join.get()
+            if kind in ("UNION", "UNION ALL"):
+                return f"SELECT {left} FROM {source}\n{kind}\nSELECT {right} FROM {target}\nLIMIT 500"
+            if kind in ("EXISTS", "NOT EXISTS"):
+                return (f"SELECT a.* FROM {source}\nWHERE {kind} "
+                        f"(SELECT 1 FROM {target} WHERE {left} = {right})\nLIMIT 500")
+            start = f"SELECT a.*, b.* FROM {source}\n"
+            if kind == "FULL OUTER":
+                return (start + "LEFT JOIN " + target + on + "\nUNION ALL\n" +
+                        start + "RIGHT JOIN " + target + on + f"\nWHERE {left} IS NULL\nLIMIT 500")
+            return start + kind + " JOIN " + target + ("" if kind == "CROSS" else on) + "\nLIMIT 500"
+
+        links = page("Joins & sets", join_sql)
+        join = choice(links, "Operation", ["INNER", "LEFT", "RIGHT", "FULL OUTER", "CROSS",
+                                           "UNION", "UNION ALL", "EXISTS", "NOT EXISTS"])
+        first = choice(links, "Source column   (a)", columns)
+        other = choice(links, "Second table   (b)", self.kinds)
+        second = choice(links, "Second column   (b)", columns)
+
+        def update_columns(event=None):
+            names = [r[0] for r in self.query("SHOW COLUMNS FROM " + db + quote(other.get()))[1]]
+            second["values"] = names
+            second.set(first.get() if first.get() in names else names[0])
+
+        other.set(next((t for t in self.kinds if t != self.table), self.table))
+        other.bind("<<ComboboxSelected>>", update_columns)
+        update_columns()
+        label(links, "Choose the same table for a self join. CROSS ignores column choices.", 9, MUTED, pady=10)
+
+        def summary_sql():
+            col = quote(metric.get())
+            fn = function.get()
+            value = {"COUNT rows": "COUNT(*)", "COUNT distinct": f"COUNT(DISTINCT {col})"}.get(fn, f"{fn}({col})")
+            key = quote(group.get()) if group.current() else ""
+            sql = f"SELECT {key + ', ' if key else ''}{value} AS result\nFROM {ref}"
+            if key:
+                sql += "\nGROUP BY " + key
+            if minimum.get().strip():
+                sql += f"\nHAVING COUNT(*) >= {int(minimum.get())}"
+            return sql + "\nORDER BY  " + ("2" if key else "1") + " " + direction.get() + " LIMIT 500"
+
+        stats = page("Summaries", summary_sql)
+        function = choice(stats, "Function", ["COUNT rows", "COUNT distinct", "SUM", "AVG", "MIN", "MAX"])
+        metric = choice(stats, "Value column", columns)
+        group = choice(stats, "Group by", ["All rows"] + columns)
+        direction = choice(stats, "Sort result", ["DESC", "ASC"])
+        label(stats, "Minimum rows per group  (optional)")
+        minimum = entry(stats)
+
+        def filter_sql():
+            col = quote(filter_col.get())
+            op = operator.get()
+            sql = "SELECT " + ("DISTINCT " + col if distinct.get() else "*") + " FROM " + ref
+            if op != "Any":
+                sql += f"\nWHERE {col} {op}"
+                if op not in ("IS NULL", "IS NOT NULL"):
+                    sql += " " + self.conn.escape(term.get())
+            return sql + f"\nORDER BY {col} {order.get()} LIMIT 500"
+
+        filters = page("Filter & sort", filter_sql)
+        filter_col = choice(filters, "Column", columns)
+        operator = choice(filters, "Condition", ["Any", "=", "<>", ">", ">=", "<", "<=", "LIKE", "NOT LIKE",
+                                                 "IS NULL", "IS NOT NULL"])
+        label(filters, "Value  (use % as a wildcard with LIKE)")
+        term = entry(filters)
+        order = choice(filters, "Order", ["ASC", "DESC"])
+        distinct = tk.BooleanVar()
+        ttk.Checkbutton(filters, text="Only distinct values of this column", variable=distinct).pack(anchor="w", pady=8)
+
+        def schema_sql():
+            col = quote(field.get())
+            op = operation.get()
+            alter = "ALTER TABLE " + ref + " "
+            if op == "Drop column":
+                return alter + "DROP COLUMN " + col
+            if op == "Add primary key":
+                return alter + f"ADD PRIMARY KEY ({col})"
+            if op == "Show definition":
+                return "SHOW CREATE TABLE " + ref
+            if op == "Truncate table":
+                return "TRUNCATE TABLE " + ref
+            new = named(new_name)
+            if op == "Rename column":
+                return alter + f"RENAME COLUMN {col} TO {new}"
+            if op == "Rename table":
+                return f"RENAME TABLE {ref} TO {db}{new}"
+            if op == "Copy structure":
+                return f"CREATE TABLE {db}{new} LIKE {ref}"
+            if op == "Copy with data":
+                return f"CREATE TABLE {db}{new} AS SELECT * FROM {ref}"
+            if op == "Create view":
+                return f"CREATE VIEW {db}{new} AS SELECT * FROM {ref}"
+            if op == "Drop index":
+                return alter + "DROP INDEX " + new
+            unique = "UNIQUE " if op == "Unique index" else ""
+            return f"CREATE {unique}INDEX {new} ON {ref} ({col})"
+
+        schema = page("Table & columns", schema_sql)
+        operation = choice(schema, "Action", ["Rename column", "Rename table", "Create index", "Unique index",
+                           "Drop index", "Add primary key", "Create view", "Copy structure", "Copy with data",
+                           "Show definition", "Drop column", "Truncate table"])
+        field = choice(schema, "Column (if needed)", columns)
+        label(schema, "New name or index name  (if needed)")
+        new_name = entry(schema)
+        label(schema, "Copy with data omits indexes and constraints. Truncate removes all rows.", 9, MUTED)
+        label(win, "Review the generated SQL in the editor before running it.", color=MUTED)
+
+        def generate():
+            sql = builders[tabs.index("current")]()
+            win.destroy()
+            self.write(sql + ";")
+            self.editor.focus_set()
+
+        button(win, "Send to SQL editor", generate, BLUE, side="right", pady=10)
+
+    def builder(self, alter=False):
+        if not self.db.get():
+            raise ValueError("Select a database first.")
+        if alter:
+            self.ref()
+        win = self.dialog("Add column" if alter else "Create table")
+        if not alter:
+            label(win, "Table name")
+            name = entry(win)
+        label(win, "Column name                 Type                          Primary key", color=MUTED)
+        body = scroll_area(win)
+        fields = []
+
+        def add():
+            row = bar(body, "white", 4)
+            col = ttk.Entry(row, width=18)
+            col.pack(side="left")
+            dtype = ttk.Combobox(row, width=17, state="readonly", values=[
+                "INT", "INT AUTO_INCREMENT", "BIGINT", "VARCHAR(255)", "TEXT",
+                "DECIMAL(10,2)", "DOUBLE", "BOOLEAN", "DATE", "DATETIME", "TIMESTAMP", "JSON"])
+            dtype.current(0)
+            dtype.pack(side="left", padx=8)
+            pk = tk.BooleanVar()
+            ttk.Checkbutton(row, variable=pk).pack(side="left")
+            item = (col, dtype, pk)
+            fields.append(item)
+            if not alter:
+                def remove():
+                    fields.remove(item)
+                    row.destroy()
+                button(row, "Remove", remove)
+
+        def create():
+            definitions, keys = [], []
+            for col, dtype, pk in fields:
+                if not col.get().strip():
+                    raise ValueError("Enter each column name.")
+                column = quote(col.get().strip())
+                definitions.append(column + " " + dtype.get())
+                if pk.get():
+                    keys.append(column)
+            if not definitions:
+                raise ValueError("Add a column.")
+            if alter:
+                target = self.table
+                sql = "ALTER TABLE " + self.ref() + " ADD COLUMN " + definitions[0]
+                if keys:
+                    sql += " PRIMARY KEY"
             else:
-                table_listbox.insert(END, "--- No Tables Found ---")
+                target = name.get().strip()
+                if not target:
+                    raise ValueError("Enter a table name.")
+                if keys:
+                    definitions.append("PRIMARY KEY (" + ", ".join(keys) + ")")
+                sql = "CREATE TABLE " + quote(self.db.get()) + "." + quote(target)
+                sql += " (" + ", ".join(definitions) + ")"
+            self.query(sql)
+            win.destroy()
+            self.tables(target)
 
-    db_listbox.bind("<<ListboxSelect>>", on_db_select)
+        add()
+        footer = bar(win, "white", 8)
+        if not alter:
+            button(footer, "+ Add column", add)
+        button(footer, "Apply", create, BLUE, side="right")
 
-    # Open selected table in Treeview on double click
-    def on_table_open(event=None):
-        if not db_context.selected_db:
-            messagebox.showerror("Error", "Please select a database first from the left panel.")
-            return
-        
-        table_sel = table_listbox.curselection()
-        
-        if not table_sel:
-            try:
-                index = table_listbox.nearest(event.y)
-                if index >= 0:
-                    table_listbox.selection_clear(0, END)
-                    table_listbox.selection_set(index)
-                    table_listbox.activate(index)
-                    table_sel = (index,)
-            except:
-                messagebox.showerror("Error", "Please click on a table to open it.")
-                return
-            
-        if not table_sel:
-            messagebox.showerror("Error", "Please select a table first.")
-            return
-        
-        table = table_listbox.get(table_sel[0])
-        
-        if table == "--- No Tables Found ---":
+    def change_row(self, sql, row, values):
+        if not self.editable:
+            raise ValueError("Open a table in Data first.")
+        columns = self.keys or self.names
+        clause = " AND ".join(quote(k).replace("%", "%%") + " <=> %s" for k in columns)
+        where = " WHERE " + clause
+        params = [row[self.names.index(k)] for k in columns]
+        if self.keys:
+            self.query(sql + where + " LIMIT 1", values + params)
             return
 
-        open_table_view_window(db_context.selected_db, table)
-
-    table_listbox.bind("<Double-Button-1>", on_table_open)
-    
-    # Button to open table
-    def on_open_button_click():
-        if not db_context.selected_db:
-            messagebox.showerror("Error", "Please select a database first from the left panel.")
-            return
-            
-        table_sel = table_listbox.curselection()
-        if not table_sel:
-            messagebox.showerror("Error", "Please select a table first from the right panel.")
-            return
-        
-        table = table_listbox.get(table_sel[0])
-        
-        if table == "--- No Tables Found ---":
-            messagebox.showwarning("Warning", "No tables to open in this database.")
-            return
-
-        open_table_view_window(db_context.selected_db, table)
-
-    # final buttons
-    button_frame = Frame(win, bg="#0f172a")
-    button_frame.pack(pady=20)
-    
-    Button(button_frame, text="Open Table", font=("Arial", 12, "bold"),bg="#10b981", fg="white", padx=20, pady=8, relief="flat", bd=0,activebackground="#059669", activeforeground="white",command=on_open_button_click).pack(side=LEFT, padx=10)
-    
-    Button(button_frame, text="Create Table", font=("Arial", 12, "bold"),bg="#3b82f6", fg="white", padx=20, pady=8, relief="flat", bd=0,activebackground="#2563eb", activeforeground="white",command=lambda: create_table_window(win, db_context.selected_db)).pack(side=LEFT, padx=10)
-
-    Button(button_frame, text="Cancel", font=("Arial", 12, "bold"), bg="#ef4444", fg="white", padx=20, pady=8,relief="flat", bd=0, activebackground="#dc2626", activeforeground="white", command=win.destroy).pack(side=LEFT, padx=10)
-
-
-# -------------------- Create Table Window (FIXED) --------------------
-def create_table_window(main_window, selected_db_name=None):
-    if conn is None or cursor is None:
-        messagebox.showerror("Error", "Not connected to MySQL. Connect first.")
-        return
-
-    if selected_db_name is None:
-        messagebox.showerror("Error", "Please select a database first before creating a table.")
-        return
-
-    table_win = Toplevel(main_window)
-    table_win.title(f"Create Table in '{selected_db_name}'")
-    table_win.geometry("620x680")
-    table_win.resizable(False, False)
-    table_win.configure(bg="#0f172a")
-    table_win.transient(main_window) 
-
-    header_frame = Frame(table_win, bg="#1e293b")
-    header_frame.pack(fill=X, pady=(0, 20))
-
-    Label(header_frame, text="Create New Table", font=("Arial", 18, "bold"),bg="#1e293b", fg="white").pack(pady=15)
-
-    Label(header_frame, text=f"Database: {selected_db_name}",font=("Arial", 10), bg="#1e293b", fg="#94a3b8").pack(pady=(0, 10))
-
-    name_frame = Frame(table_win, bg="#0f172a")
-    name_frame.pack(padx=30, pady=10, fill=X)
-
-    Label(name_frame, text="Table Name", font=("Arial", 11, "bold"),bg="#0f172a", fg="white").pack(anchor=W, pady=(0, 5))
-
-    table_name_entry = Entry(name_frame, font=("Arial", 13),bg="#1e293b", fg="white", bd=0,width=40, insertbackground="white")
-    table_name_entry.pack(fill=X, ipady=8)
-
-    columns_header_frame = Frame(table_win, bg="#0f172a")
-    columns_header_frame.pack(anchor=W, padx=30, pady=(15, 5), fill=X)
-
-    Label(columns_header_frame, text="Table Columns", font=("Arial", 11, "bold"),bg="#0f172a", fg="white").pack(side=LEFT)
-
-    container = Frame(table_win, bg="#0f172a")
-    container.pack(padx=30, fill=BOTH, expand=True)
-
-    canvas = Canvas(container, bg="#0f172a", height=280, highlightthickness=0)
-    scrollbar = Scrollbar(container, orient="vertical", command=canvas.yview,bg="#334155", troughcolor="#0f172a")
-    scrollable_frame = Frame(canvas, bg="#0f172a")
-
-    scrollable_frame.bind(
-        "<Configure>",
-        lambda e: canvas.configure(scrollregion=canvas.bbox("all"))
-    )
-
-    canvas.create_window((0, 0), window=scrollable_frame, anchor="nw")
-    canvas.configure(yscrollcommand=scrollbar.set)
-
-    scrollbar.pack(side=RIGHT, fill=Y)
-    canvas.pack(side=LEFT, fill=BOTH, expand=True)
-
-    column_widgets = []
-    data_types = ["INT", "VARCHAR(255)", "TEXT", "DATE", "BOOLEAN", "FLOAT"]
-
-    def add_column_field():
-        column_frame = Frame(scrollable_frame, bg="#1e293b", relief="flat")
-        column_frame.pack(pady=8, fill=X, padx=(0, 40))
-
-        header = Frame(column_frame, bg="#334155")
-        header.pack(fill=X)
-
-        Label(header, text=f"Column {len(column_widgets) + 1}",font=("Arial", 9, "bold"), bg="#334155", fg="#cbd5e1").pack(side=LEFT, pady=4)
-
-        def remove_column():
-            nonlocal column_widgets
-            column_widgets = [w for w in column_widgets if w[0] != column_frame]
-            column_frame.destroy()
-            for i, widget_tuple in enumerate(column_widgets):
-                header_widget = widget_tuple[0].winfo_children()[0]
-                label_widget = header_widget.winfo_children()[0]
-                label_widget.config(text=f"Column {i + 1}")
-            canvas.update_idletasks()
-            canvas.config(scrollregion=canvas.bbox("all"))
-
-        Button(header, text="X", font=("Arial", 8, "bold"),bg="#ef4444", fg="white", activebackground="#dc2626",activeforeground="white", relief="flat", bd=0, width=3,command=remove_column).pack(side=RIGHT, padx=5, pady=2)
-
-        input_frame = Frame(column_frame, bg="#1e293b", padx=10, pady=10)
-        input_frame.pack(fill=X)
-
-        Label(input_frame, text="Name:", font=("Arial", 10),bg="#1e293b", fg="white").pack(side=LEFT, padx=(0, 5))
-
-        name_entry = Entry(input_frame, font=("Arial", 11),bg="#334155", fg="white", bd=0,insertbackground="white", width=15)
-        name_entry.pack(side=LEFT, ipady=5, padx=(0, 20))
-
-        Label(input_frame, text="Type:", font=("Arial", 10),bg="#1e293b", fg="white").pack(side=LEFT, padx=(0, 5))
-
-        data_type_var = StringVar(input_frame)
-        data_type_var.set(data_types[0])
-
-        type_menu = OptionMenu(input_frame, data_type_var, *data_types)
-        type_menu.config(font=("Arial", 10), bg="#334155", fg="white",
-                          activebackground="#475569", bd=0, relief="flat")
-        type_menu["menu"].config(bg="#334155", fg="white",
-                                 activebackground="#475569", bd=0)
-        type_menu.pack(side=LEFT, padx=(0, 20))
-
-        is_pk_var = BooleanVar()
-        Checkbutton(input_frame, text="Primary Key", variable=is_pk_var,
-                      font=("Arial", 10), bg="#1e293b", fg="white",
-                      selectcolor="#1e293b", activebackground="#1e293b",
-                      activeforeground="white").pack(side=LEFT)
-
-        column_widgets.append((column_frame, name_entry, data_type_var, is_pk_var))
-        canvas.update_idletasks()
-        canvas.config(scrollregion=canvas.bbox("all"))
-
-    # default 1 column
-    add_column_field()
-
-    Button(table_win, text="+ Add Column", font=("Arial", 10, "bold"),
-           bg="#64748b", fg="white", activebackground="#475569",
-           activeforeground="white", relief="flat", bd=0,
-           command=add_column_field).pack(pady=(10, 20))
-
-    button_frame = Frame(table_win, bg="#0f172a")
-    button_frame.pack(pady=10)
-
-    def on_create_table():
-        tbl_name = table_name_entry.get().strip()
-        if not tbl_name:
-            messagebox.showerror("Error", "Table name cannot be empty.")
-            return
-        if not is_valid_identifier(tbl_name):
-            messagebox.showerror("Error", "Invalid table name.")
-            return
-
-        cols = []
-        pk_cols = []
-        for _, name_entry, dtype_var, pk_var in column_widgets:
-            col_name = name_entry.get().strip()
-            col_type = dtype_var.get().strip()
-
-            if not col_name or not is_valid_identifier(col_name):
-                messagebox.showerror("Error", f"Invalid column name: {col_name}")
-                return
-
-            # Handle VARCHAR without length
-            if col_type.upper().startswith("VARCHAR") and "(" not in col_type:
-                col_type = "VARCHAR(255)"
-
-            # Build column definition
-            col_def = f"`{col_name}` {col_type}"
-            
-            # Add NOT NULL for primary keys
-            if pk_var.get():
-                col_def += " NOT NULL"
-                pk_cols.append(col_name)
-
-            cols.append(col_def)
-
-        if not cols:
-            messagebox.showerror("Error", "Table must have at least one column.")
-            return
-
-        # Build PRIMARY KEY constraint with properly quoted column names
-        pk_def = f", PRIMARY KEY ({', '.join(f'`{pk}`' for pk in pk_cols)})" if pk_cols else ""
-
-        create_stmt = f"CREATE TABLE `{tbl_name}` ({', '.join(cols)}{pk_def}) ENGINE=InnoDB;"
-
+        # Avoid committing a transaction started by the user in the SQL editor.
+        if not self.conn.get_autocommit() or self.conn.server_status & 1:
+            raise ValueError("Finish your SQL transaction and enable autocommit first.")
+        self.conn.begin()
         try:
-            cursor.execute(f"USE `{selected_db_name}`")
-            cursor.execute(create_stmt)
-            conn.commit()
-            messagebox.showinfo("Success", f"Table '{tbl_name}' created in '{selected_db_name}'.")
-            table_win.destroy()
-        except Exception as e:
-            messagebox.showerror("Error", f"Could not create table: {str(e)}\n\nSQL:\n{create_stmt}")
+            ref = self.ref().replace("%", "%%")
+            matches = self.query("SELECT 1 FROM " + ref + where + " LIMIT 2 FOR UPDATE", params)[1]
+            if not matches:
+                raise ValueError("The row changed or disappeared. Refresh and select it again.")
+            if len(matches) > 1:
+                raise ValueError("Multiple rows match. No changes made. Add a unique primary key first.")
+            self.query(sql + where + " LIMIT 1", values + params)
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
 
-    Button(button_frame, text="Create Table", font=("Arial", 12, "bold"),
-           bg="#10b981", fg="white", padx=20, pady=8, relief="flat",
-           bd=0, activebackground="#059669", activeforeground="white",
-           command=on_create_table).pack(side=LEFT, padx=10)
+    def delete_row(self):
+        row = self.selected()
+        details = {k: row[self.names.index(k)] for k in (self.keys or self.names)}
+        if messagebox.askyesno("Delete row?", f"Delete from {self.ref()}?\n{str(details)[:500]}"):
+            self.change_row("DELETE FROM " + self.ref().replace("%", "%%"), row, [])
+            self.browse()
 
-    Button(button_frame, text="Cancel", font=("Arial", 12, "bold"),
-           bg="#ef4444", fg="white", padx=20, pady=8, relief="flat",
-           bd=0, activebackground="#dc2626", activeforeground="white",
-           command=table_win.destroy).pack(side=LEFT, padx=10)
+    def form(self, edit=False):
+        original = self.selected() if edit else None
+        win = self.dialog(("Edit row  /  " if edit else "Add row  /  ") + self.table)
+        label(win, "Choose Value for an empty string, or NULL for a missing value.", color=MUTED)
+        body = scroll_area(win)
+        fields = {}
+        for name, dtype, nullable, key, default, extra in self.cols:
+            if "GENERATED" in extra.upper().replace("DEFAULT_GENERATED", ""):
+                continue
+            value = original[self.names.index(name)] if edit else None
+            if isinstance(value, bytes):
+                continue
+            label(body, name + "    ·    " + dtype, bold=True)
+            row = bar(body, "white", 4)
+            mode = ttk.Combobox(row, state="readonly", width=10,
+                                values=["Keep" if edit else "Default", "Value", "NULL"])
+            mode.current(0)
+            mode.pack(side="right", padx=6)
+            text = tk.StringVar(value="" if value is None else str(value))
+            field = ttk.Entry(row, width=38, textvariable=text)
+            field.variable = text
+            field.pack(side="left")
+            text.trace_add("write", lambda *args, m=mode: m.set("Value"))
+            fields[name] = field, mode
 
+        def submit():
+            changes = {quote(k).replace("%", "%%"): (f.get() if m.get() == "Value" else None)
+                       for k, (f, m) in fields.items() if m.get() in ("Value", "NULL")}
+            ref = self.ref().replace("%", "%%")
+            values = list(changes.values())
+            if edit:
+                if not changes:
+                    raise ValueError("Change a value first.")
+                sql = "UPDATE " + ref + " SET " + ", ".join(k + " = %s" for k in changes)
+                self.change_row(sql, original, values)
+            else:
+                sql = "INSERT INTO " + ref + " (" + ", ".join(changes) + ") VALUES ("
+                sql += ", ".join(["%s"] * len(values)) + ")"
+                self.query(sql, values)
+            win.destroy()
+            self.browse()
 
-# -------------------- Table Data View Window --------------------
-def open_table_view_window(database, table):
-    if conn is None or cursor is None:
-        messagebox.showerror("Error", "Not connected.")
-        return
-
-    view = Toplevel()
-    view.title(f"{database} → {table}")
-    view.geometry("800x600")
-    view.configure(bg="#0f172a")
-
-    try:
-        cursor.execute(f"USE `{database}`")
-        cursor.execute(f"SELECT * FROM `{table}`") 
-        rows = cursor.fetchall()
-        columns = [desc[0] for desc in cursor.description]
-        
-    except Exception as e:
-        messagebox.showerror("SQL Query Error", f"Failed to retrieve data from table '{table}': {str(e)}")
-        view.destroy()
-        return
-
-    style = Style(view)
-    style.theme_use("default") 
-    style.configure("Treeview.Heading", font=('Arial', 10, 'bold'), background="#334155", foreground="white")
-    style.configure("Treeview", background="#1e293b", foreground="white", fieldbackground="#1e293b", rowheight=25)
-    style.map("Treeview", background=[('selected', '#3b82f6')])
-
-    # Create Treeview and Scrollbars
-    table_frame = Frame(view)
-    table_frame.pack(fill=BOTH, expand=True, padx=10, pady=10)
-
-    # Horizontal Scrollbar
-    h_scrollbar = Scrollbar(table_frame, orient="horizontal")
-    h_scrollbar.pack(side=BOTTOM, fill=X)
-    
-    # Vertical Scrollbar
-    v_scrollbar = Scrollbar(table_frame, orient="vertical")
-    v_scrollbar.pack(side=RIGHT, fill=Y)
-
-    tree = Treeview(table_frame, columns=columns, show='headings',
-                    xscrollcommand=h_scrollbar.set,
-                    yscrollcommand=v_scrollbar.set)
-    tree.pack(fill=BOTH, expand=True)
-
-    h_scrollbar.config(command=tree.xview)
-    v_scrollbar.config(command=tree.yview)
-
-    # Set up column headings
-    for col in columns:
-        tree.heading(col, text=col, anchor=W)
-        tree.column(col, width=100, anchor=W) 
-
-    # Insert data rows
-    for row in rows:
-        tree.insert("", END, values=row)
+        button(win, "Save row", submit, BLUE, side="bottom", fill="x", pady=8)
 
 
-# -------------------- Main Login Window --------------------
-login_window = Tk()
-login_window.title("SQL Controller Login")
-login_window.geometry("450x350")
-login_window.resizable(False, False)
-login_window.configure(bg="#0f172a")
-
-label_title = Label(login_window, text="My-SQL Connection", font=("Arial", 22, "bold"), fg="#3b82f6", bg="#0f172a")
-label_title.pack(pady=(25, 10))
-
-lbl_user = Label(login_window, text="Username (e.g., root)", font=("Arial", 12, "bold"), fg="#ffffff", bg="#0f172a")
-lbl_user.place(x=25, y=110)
-
-entry_username = Entry(login_window, font=("Arial", 15), bg="#1e293b", fg="white", bd=0, insertbackground="white", relief="flat")
-entry_username.place(x=25, y=145, width=400)
-
-lbl_pass = Label(login_window, text="Password", font=("Arial", 12, "bold"), fg="#ffffff", bg="#0f172a")
-lbl_pass.place(x=25, y=190)
-entry_password = Entry(login_window, font=("Arial", 15), bg="#1e293b", fg="white", bd=0, show="*", insertbackground="white", relief="flat")
-entry_password.place(x=25, y=225, width=400)
-
-# -------------------- Login CONNECT Button --------------------
-connect_btn = Button(login_window, text="CONNECT", font=("Arial", 14, "bold"), bg="#0da270", fg="white",padx=10, pady=5, relief="flat", activebackground="#059669", cursor="hand2",command=connect_and_open_main)
-connect_btn.place(x=140, y=270, width=170)
-
-login_window.mainloop()
+if __name__ == "__main__":
+    Controller().mainloop()
